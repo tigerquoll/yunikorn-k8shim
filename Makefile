@@ -15,7 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-.PHONY: tools
+.PHONY: tools generate
 # production build targets
 .PHONY: scheduler admission scheduler_instrumented
 .PHONY: image sched_image adm_image sched_image_instrumented webtest_image go-license-generate
@@ -216,6 +216,29 @@ GINKGO_PATH=$(TOOLS_DIR)/ginkgo-$(GINKGO_VERSION)
 GINKGO_BIN=$(GINKGO_PATH)/ginkgo
 export PATH := $(BASE_DIR)/$(GINKGO_PATH):$(PATH)
 
+# protobuf code generation
+PROTOC_VERSION=36.0
+PROTOC_PATH=$(TOOLS_DIR)/protoc-$(PROTOC_VERSION)
+PROTOC_BIN=$(PROTOC_PATH)/bin/protoc
+ifeq (darwin,$(OS))
+PROTOC_OS=osx
+else
+PROTOC_OS=$(OS)
+endif
+ifeq (arm64,$(EXEC_ARCH))
+PROTOC_ARCH=aarch_64
+else ifeq (amd64,$(EXEC_ARCH))
+PROTOC_ARCH=x86_64
+else
+PROTOC_ARCH=$(EXEC_ARCH)
+endif
+PROTOC_ARCHIVE=protoc-$(PROTOC_VERSION)-$(PROTOC_OS)-$(PROTOC_ARCH).zip
+# protoc-gen-go is built from the protobuf version in go.mod, so the generator matches the runtime
+PROTOC_GEN_GO_VERSION=$(shell "$(GO)" list -m -f '{{.Version}}' google.golang.org/protobuf)
+PROTOC_GEN_GO_PATH=$(TOOLS_DIR)/protoc-gen-go-$(PROTOC_GEN_GO_VERSION)
+PROTOC_GEN_GO_BIN=$(PROTOC_GEN_GO_PATH)/protoc-gen-go
+WIRE_PROTO=pkg/configcheck/internal/wirepb/wire.proto
+
 FLAG_PREFIX=github.com/apache/yunikorn-k8shim/pkg/conf
 
 # Image hashes
@@ -325,6 +348,27 @@ $(GINKGO_BIN):
 	@echo "installing ginkgo $(GINKGO_VERSION)"
 	@mkdir -p "$(GINKGO_PATH)"
 	@GOBIN="$(BASE_DIR)/$(GINKGO_PATH)" "$(GO)" install "github.com/onsi/ginkgo/v2/ginkgo@$(GINKGO_VERSION)"
+
+# Install protoc
+$(PROTOC_BIN):
+	@echo "installing protoc $(PROTOC_VERSION)"
+	@mkdir -p "$(PROTOC_PATH)"
+	@curl -sSfL -o "$(PROTOC_PATH)/protoc.zip" \
+		"https://github.com/protocolbuffers/protobuf/releases/download/v$(PROTOC_VERSION)/$(PROTOC_ARCHIVE)"
+	@unzip -q -o "$(PROTOC_PATH)/protoc.zip" -d "$(PROTOC_PATH)"
+	@rm "$(PROTOC_PATH)/protoc.zip"
+
+# Build protoc-gen-go from the module cache
+$(PROTOC_GEN_GO_BIN):
+	@echo "building protoc-gen-go $(PROTOC_GEN_GO_VERSION)"
+	@mkdir -p "$(PROTOC_GEN_GO_PATH)"
+	@"$(GO)" build -o "$(PROTOC_GEN_GO_BIN)" google.golang.org/protobuf/cmd/protoc-gen-go
+
+# Regenerate the committed wire.pb.go; no other target depends on this
+generate: $(PROTOC_BIN) $(PROTOC_GEN_GO_BIN)
+	@echo "generating $(WIRE_PROTO)"
+	@cd "$(BASE_DIR)" && "$(PROTOC_BIN)" --plugin=protoc-gen-go="$(BASE_DIR)/$(PROTOC_GEN_GO_BIN)" \
+		--go_out=. --go_opt=paths=source_relative "$(WIRE_PROTO)"
 
 # Run lint against the previous commit for PR and branch build
 # In dev setup look at all changes on top of master
@@ -608,6 +652,9 @@ test:
 	@mkdir -p "$(OUTPUT)"
 	"$(GO)" clean -testcache
 	"$(GO)" test ./pkg/... -cover -race -coverprofile="$(OUTPUT)/coverage.txt" -covermode=atomic
+# The address-space limit tests in pkg/configcheck skip under the race detector, so they run again here.
+	@echo "running configcheck tests without the race detector"
+	"$(GO)" test ./pkg/configcheck/...
 	"$(GO)" vet "$(REPO)"...
 
 # Run benchmarks
