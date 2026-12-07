@@ -16,9 +16,6 @@
  limitations under the License.
 */
 
-// Package configcheck validates scheduler configuration out of band. The caller (runner) starts its own binary
-// again as a child with memory, CPU-time and file limits, sends it the configuration, and reads back a verdict
-// (wire). Linux only; on other systems the child reports that it is not supported.
 package configcheck
 
 import "os"
